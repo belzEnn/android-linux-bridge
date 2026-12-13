@@ -38,6 +38,8 @@ import io.github.belzenn.androidlinuxbridge.features.system.PingHandler
 import io.github.belzenn.androidlinuxbridge.protocol.MessageRouter
 import io.github.belzenn.androidlinuxbridge.settings.ConnectionSettings
 import org.json.JSONObject
+import io.github.belzenn.androidlinuxbridge.features.media.MediaControls
+import io.github.belzenn.androidlinuxbridge.features.media.MediaState
 import io.github.belzenn.androidlinuxbridge.features.files.AndroidFileTransfers
 import io.github.belzenn.androidlinuxbridge.features.files.FileTransferUi
 
@@ -226,6 +228,7 @@ class BridgeService : Service() {
         connectionManager?.stop()
         connectionManager = null
         FileTransferUi.current = null
+        MediaControls.clear()
         activeBluetooth = false
         BridgeState.usingBluetooth.value = false
         BridgeState.connectionStatus.value = ConnectionStatus.DISCONNECTED
@@ -312,6 +315,14 @@ class BridgeService : Service() {
             messageRouter = router,
             onStatusChanged = { status -> connectionStatus(manager, bluetooth, status, files) },
             onClosed = { files?.disconnected() },
+            onEvent = { event, data ->
+                if (event == "media.changed") handler.post {
+                    if (manager === connectionManager) {
+                        MediaControls.state.value = MediaState.from(data)
+                        MediaControls.error.value = null
+                    }
+                }
+            },
             onLog = BridgeState::addLog,
             bluetooth = device,
             network = selectedNetwork,
@@ -347,10 +358,12 @@ class BridgeService : Service() {
         } else if (manager !== connectionManager) return
 
         BridgeState.connectionStatus.value = status
+        if (status != ConnectionStatus.CONNECTED) MediaControls.clear()
         when (status) {
             ConnectionStatus.CONNECTED -> {
                 FileTransferUi.current = files
                 if (files == null) FileTransferUi.files.value = emptyList() else files.publish()
+                setupMediaControls(manager)
                 publishBattery(force = true)
                 findPhone.publishState()
                 refreshBluetooth()
@@ -367,6 +380,20 @@ class BridgeService : Service() {
                 if (bluetooth) bluetoothRejected = true else wifiRejected = true
             }
             else -> Unit
+        }
+    }
+
+    private fun setupMediaControls(manager: ConnectionManager) {
+        MediaControls.clear()
+        MediaControls.send = { method ->
+            manager.requestAsync(method) { result ->
+                if (manager === connectionManager) MediaControls.error.value = result.exceptionOrNull()?.message
+            }
+        }
+        manager.requestAsync("media.get") { result ->
+            if (manager === connectionManager && MediaControls.state.value == null) {
+                result.getOrNull()?.let { MediaControls.state.value = MediaState.from(it) }
+            }
         }
     }
 

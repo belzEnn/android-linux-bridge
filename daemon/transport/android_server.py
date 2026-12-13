@@ -44,7 +44,7 @@ class DaemonServer:
         self.port = port
         self.registry = SessionRegistry()
         self.on_event = None
-        self.on_request = None
+        self.request_handlers = {}
         self.files = FileTransfers()
         self.bluetooth_address = None
         self.pairing = PairingManager()
@@ -169,8 +169,8 @@ class DaemonServer:
             raise RequestError("NO_SESSION", "Session has been replaced")
         if method.startswith("file."):
             return await self.files.request(session, method, params)
-        if self.on_request is not None:
-            return await self.on_request(session, method, params)
+        if handler := self.request_handlers.get(method):
+            return await handler(session, method, params)
         raise RequestError("METHOD_NOT_FOUND", "Unknown method")
 
     async def _file_client(self, device_id, reader, writer):

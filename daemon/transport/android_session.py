@@ -73,6 +73,9 @@ class AndroidSession:
         finally:
             self._pending.pop(request_id, None)
 
+    async def emit(self, event: str, data: Mapping[str, Any]) -> None:
+        await self._send({"kind": "event", "event": event, "data": data})
+
     async def run(self) -> None:
         receive_task = asyncio.create_task(
             self.receive_loop(),

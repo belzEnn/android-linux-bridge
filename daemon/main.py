@@ -9,6 +9,7 @@ from .features.notifications import NotificationDispatcher
 from .features.clipboard import ClipboardSync
 from .api.ipc import IpcClient, IpcServer, IpcStartupError
 from .features.audio import AudioRoutes
+from .features.media import METHODS as MEDIA_METHODS, MediaPlayers
 from .protocol import ProtocolError
 from .transport.android_server import DaemonServer
 from .transport.bluetooth import BluetoothProfile
@@ -30,6 +31,13 @@ async def main() -> None:
     clipboard = ClipboardSync(server.registry)
     advertisement = MdnsAdvertisement(server.port)
     audio = AudioRoutes()
+
+    async def media_changed(state):
+        await asyncio.gather(*(asyncio.wait_for(session.emit("media.changed", state), 2)
+                               for session in server.registry.sessions), return_exceptions=True)
+
+    media = MediaPlayers(media_changed)
+    server.request_handlers.update(dict.fromkeys(["media.get", *MEDIA_METHODS], media.request))
     bluetooth = None
     bluetooth_session = os.environ.get("ANDROID_LINUX_BRIDGE_BLUETOOTH_SESSION")
     if bluetooth_session != "1" and os.environ.get("ANDROID_LINUX_BRIDGE_BLUETOOTH_PROBE") == "1":
@@ -66,7 +74,7 @@ async def main() -> None:
     await server.start()
     notifications.start()
     clipboard.start()
-    background = [asyncio.create_task(advertisement.run())]
+    background = [asyncio.create_task(advertisement.run()), asyncio.create_task(media.run())]
     if bluetooth is not None:
         background.append(asyncio.create_task(bluetooth.run()))
     try:
