@@ -112,6 +112,13 @@ class ConnectionManager(
         }
     }
 
+    fun requestAsync(method: String, params: JSONObject = JSONObject(), callback: (Result<JSONObject>) -> Unit) {
+        scope.launch {
+            val result = runCatching { request(method, params) }
+            mainHandler.post { if (!stopped) callback(result) }
+        }
+    }
+
     internal fun fileStream(): LanSessionConnection {
         val pin = pinnedKey ?: throw IOException("Computer is not paired")
         if (pairingToken == null) throw IOException("Computer is not paired")

@@ -51,6 +51,7 @@ internal fun HomePage(
         io.github.belzenn.androidlinuxbridge.features.files.FileTransferCard(
             status == ConnectionStatus.CONNECTED && !bluetooth,
         )
+        io.github.belzenn.androidlinuxbridge.features.media.MediaCard()
         Spacer(Modifier.height(24.dp))
         Text("Quick actions", style = MaterialTheme.typography.titleMedium)
         Spacer(Modifier.height(12.dp))
