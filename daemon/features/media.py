@@ -52,9 +52,20 @@ class MediaPlayers:
         return {"ok": True}
 
     async def control(self, player, method):
-        if self.players.get(player.name, None) is None or self.players[player.name].owner != player.owner:
-            raise RuntimeError("Media player has quit")
+        await self._check_owner(player)
         await self._call(Message(destination=player.owner, path=PATH, interface=PLAYER, member=method))
+
+    async def playback_status(self, player):
+        await self._check_owner(player)
+        return (await self._properties(player.owner, PLAYER)).get("PlaybackStatus")
+
+    async def _check_owner(self, player):
+        current = self.players.get(player.name)
+        if current is not None and current.owner == player.owner:
+            owner, = await self._dbus("GetNameOwner", "s", player.name)
+            if owner == player.owner:
+                return
+        raise RuntimeError("Media player has quit")
 
     async def _call(self, message):
         if self._bus is None:

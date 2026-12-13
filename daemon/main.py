@@ -9,6 +9,7 @@ from .features.notifications import NotificationDispatcher
 from .features.clipboard import ClipboardSync
 from .api.ipc import IpcClient, IpcServer, IpcStartupError
 from .features.audio import AudioRoutes
+from .features.calls import CallPause
 from .features.media import METHODS as MEDIA_METHODS, MediaPlayers
 from .protocol import ProtocolError
 from .transport.android_server import DaemonServer
@@ -37,6 +38,9 @@ async def main() -> None:
                                for session in server.registry.sessions), return_exceptions=True)
 
     media = MediaPlayers(media_changed)
+    calls = CallPause(media)
+    server.request_handlers.update(dict.fromkeys(("call.state", "call.disable"), calls.request))
+    server.on_disconnected = calls.disconnected
     server.request_handlers.update(dict.fromkeys(["media.get", *MEDIA_METHODS], media.request))
     bluetooth = None
     bluetooth_session = os.environ.get("ANDROID_LINUX_BRIDGE_BLUETOOTH_SESSION")
