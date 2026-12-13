@@ -39,6 +39,7 @@ import io.github.belzenn.androidlinuxbridge.features.system.PingHandler
 import io.github.belzenn.androidlinuxbridge.protocol.MessageRouter
 import io.github.belzenn.androidlinuxbridge.settings.ConnectionSettings
 import org.json.JSONObject
+import io.github.belzenn.androidlinuxbridge.features.commands.CommandControls
 import io.github.belzenn.androidlinuxbridge.features.calls.CallMonitor
 import io.github.belzenn.androidlinuxbridge.features.calls.CallPausePreference
 import io.github.belzenn.androidlinuxbridge.features.media.MediaControls
@@ -274,6 +275,7 @@ class BridgeService : Service() {
         clearCallUpdates()
         FileTransferUi.current = null
         MediaControls.clear()
+        CommandControls.clear()
         activeBluetooth = false
         BridgeState.usingBluetooth.value = false
         BridgeState.connectionStatus.value = ConnectionStatus.DISCONNECTED
@@ -361,10 +363,13 @@ class BridgeService : Service() {
             onStatusChanged = { status -> connectionStatus(manager, bluetooth, status, files) },
             onClosed = { files?.disconnected() },
             onEvent = { event, data ->
-                if (event == "media.changed") handler.post {
-                    if (manager === connectionManager) {
-                        MediaControls.state.value = MediaState.from(data)
-                        MediaControls.error.value = null
+                handler.post {
+                    if (manager === connectionManager) when (event) {
+                        "media.changed" -> {
+                            MediaControls.state.value = MediaState.from(data)
+                            MediaControls.error.value = null
+                        }
+                        "command.changed" -> CommandControls.update(data)
                     }
                 }
             },
@@ -404,12 +409,16 @@ class BridgeService : Service() {
 
         clearCallUpdates()
         BridgeState.connectionStatus.value = status
-        if (status != ConnectionStatus.CONNECTED) MediaControls.clear()
+        if (status != ConnectionStatus.CONNECTED) {
+            MediaControls.clear()
+            CommandControls.clear()
+        }
         when (status) {
             ConnectionStatus.CONNECTED -> {
                 FileTransferUi.current = files
                 if (files == null) FileTransferUi.files.value = emptyList() else files.publish()
                 setupMediaControls(manager)
+                setupCommands(manager)
                 calls.active?.let(::publishCall)
                 publishBattery(force = true)
                 findPhone.publishState()
@@ -427,6 +436,28 @@ class BridgeService : Service() {
                 if (bluetooth) bluetoothRejected = true else wifiRejected = true
             }
             else -> Unit
+        }
+    }
+
+    private fun setupCommands(manager: ConnectionManager) {
+        CommandControls.clear()
+        CommandControls.run = { command ->
+            CommandControls.pending.value += command.id
+            CommandControls.message.value = null
+            manager.requestAsync("command.run", JSONObject().put("id", command.id)) { result ->
+                if (manager === connectionManager) {
+                    CommandControls.pending.value -= command.id
+                    CommandControls.message.value = result.fold(
+                        { "${command.label} completed" },
+                        { it.message ?: "Could not run command" },
+                    )
+                }
+            }
+        }
+        manager.requestAsync("command.list") { result ->
+            if (manager === connectionManager && CommandControls.catalog.value == null) {
+                result.getOrNull()?.let(CommandControls::update)
+            }
         }
     }
 

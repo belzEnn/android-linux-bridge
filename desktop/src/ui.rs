@@ -196,6 +196,7 @@ fn build_home(
     content.append(&battery_card);
     let files = crate::features::files::FileCard::new(window);
     content.append(&files.widget);
+    content.append(&crate::features::commands::card(window));
 
     let home = gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)

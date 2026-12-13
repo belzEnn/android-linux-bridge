@@ -52,6 +52,7 @@ class IpcServer:
         *,
         audio: AudioRoutes | None = None,
         files=None,
+        commands=None,
     ) -> None:
         self.registry = registry
         self.pairing = pairing or PairingManager()
@@ -92,6 +93,10 @@ class IpcServer:
             self._handlers.update({"file.send": self._file_send, "file.accept": files.accept,
                                    "file.cancel": files.cancel})
 
+        if commands is not None:
+            self._handlers.update({"command.config.get": commands.read_configuration,
+                                   "command.config.set": commands.save_configuration})
+
     async def _file_send(self, params):
         path, device_id = params.get("path"), params.get("device_id")
         if not isinstance(path, str) or not path or "\0" in path:
@@ -108,6 +113,7 @@ class IpcServer:
         self._server = await asyncio.start_unix_server(
             self._handle_client,
             path=self.socket_path,
+            limit=MAX_MESSAGE_BYTES,
         )
         self.socket_path.chmod(0o600)
         print(f"Local IPC listening on {self.socket_path}")
