@@ -1,11 +1,12 @@
 package io.github.belzenn.androidlinuxbridge.features.clipboard
 
+import android.content.Context
+import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.compose.BackHandler
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -33,12 +34,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
+import io.github.belzenn.androidlinuxbridge.R
+import io.github.belzenn.androidlinuxbridge.ui.BridgeIcon
 import io.github.belzenn.androidlinuxbridge.ui.theme.AndroidLinuxBridgeTheme
 import io.github.belzenn.androidlinuxbridge.ui.theme.appearancePreferences
 import io.github.belzenn.androidlinuxbridge.ui.theme.useDarkTheme
@@ -61,7 +61,7 @@ class ClipboardHistoryActivity : ComponentActivity() {
                 val visible = history.filter { it.text.contains(query, ignoreCase = true) }
                 BackHandler { closeHistory() }
                 Box(
-                    Modifier.fillMaxSize().background(Color.Transparent).clickable { closeHistory() },
+                    Modifier.fillMaxSize().clickable { closeHistory() },
                     contentAlignment = Alignment.BottomCenter,
                 ) {
                     Surface(
@@ -78,9 +78,8 @@ class ClipboardHistoryActivity : ComponentActivity() {
                                     modifier = Modifier.weight(1f))
                                 IconButton(
                                     onClick = ::closeHistory,
-                                    modifier = Modifier.semantics { contentDescription = "Close history" },
                                 ) {
-                                    Text("×", style = MaterialTheme.typography.headlineSmall)
+                                    BridgeIcon(R.drawable.symbol_close, contentDescription = "Close history")
                                 }
                             }
                             sendResult?.let { result ->
@@ -137,8 +136,9 @@ class ClipboardHistoryActivity : ComponentActivity() {
                                                         ClipboardHistory.delete(this@ClipboardHistoryActivity, item.id)
                                                         history = history.filterNot { it.id == item.id }
                                                     },
-                                                    modifier = Modifier.semantics { contentDescription = "Delete clipboard item" },
-                                                ) { Text("×", style = MaterialTheme.typography.titleLarge) }
+                                                ) {
+                                                    BridgeIcon(R.drawable.symbol_delete, contentDescription = "Delete clipboard item")
+                                                }
                                             }
                                         }
                                     }
@@ -153,20 +153,28 @@ class ClipboardHistoryActivity : ComponentActivity() {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus && !capturedCurrentClipboard) {
+        if (hasFocus && !capturedCurrentClipboard && !intent.getBooleanExtra(EXTRA_BROWSE_ONLY, false)) {
             capturedCurrentClipboard = true
             sendResult = ClipboardHistory.sendCurrent(this)
         }
     }
 
     private fun closeHistory() {
-        finishAndRemoveTask()
+        if (intent.getBooleanExtra(EXTRA_BROWSE_ONLY, false)) finish() else finishAndRemoveTask()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             overrideActivityTransition(OVERRIDE_TRANSITION_CLOSE, 0, 0)
         } else {
             @Suppress("DEPRECATION")
             overridePendingTransition(0, 0)
         }
+    }
+
+    companion object {
+        private const val EXTRA_BROWSE_ONLY = "browse_only"
+
+        // Keep the dialog in the main task so the app remains visible behind it.
+        fun browseIntent(context: Context) = Intent(context, ClipboardHistoryActivity::class.java)
+            .putExtra(EXTRA_BROWSE_ONLY, true)
     }
 
     private fun formatTime(value: String): String = runCatching {

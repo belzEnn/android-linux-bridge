@@ -12,14 +12,16 @@ import android.os.PowerManager
 import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.mutableStateOf
 import androidx.core.app.NotificationManagerCompat
 import io.github.belzenn.androidlinuxbridge.connection.ConnectionStatus
 import io.github.belzenn.androidlinuxbridge.discovery.ComputerDiscoveryManager
 import io.github.belzenn.androidlinuxbridge.discovery.DiscoveredComputer
-import io.github.belzenn.androidlinuxbridge.features.notifications.NotificationSettings
+import io.github.belzenn.androidlinuxbridge.features.clipboard.ClipboardHistoryActivity
 import io.github.belzenn.androidlinuxbridge.features.clipboard.ClipboardTileService
+import io.github.belzenn.androidlinuxbridge.features.notifications.NotificationSettings
 import io.github.belzenn.androidlinuxbridge.service.BridgeService
 import io.github.belzenn.androidlinuxbridge.settings.ConnectionSettings
 import io.github.belzenn.androidlinuxbridge.ui.BridgeApp
@@ -55,15 +57,19 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
         discovery = ComputerDiscoveryManager(this, { computers ->
             BridgeState.updateComputers(computers)
         }, BridgeState::addLog)
         ConnectionSettings.loadServer(this)?.let { BridgeState.updateServer(it.host, it.port, it.computerName, it.distribution) }
 
         refreshSetupStatus()
+        val phoneName = Settings.Global.getString(contentResolver, Settings.Global.DEVICE_NAME)
+            ?.trim()?.takeIf(String::isNotEmpty) ?: Build.MODEL.trim().ifBlank { "This phone" }
         setContent {
             BridgeApp(
                 setup = setupStatus.value,
+                phoneName = phoneName,
                 onNotificationAccess = { openSettings(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) },
                 onPermissions = ::requestRequiredPermissions,
                 onAppSettings = { openSettings(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))) },
@@ -77,7 +83,8 @@ class MainActivity : ComponentActivity() {
                     else requestRequiredPermissions()
                 },
                 onAddClipboardTile = ::addClipboardTile,
-                onSetupBluetooth = ::setupBluetoothBackup
+                onSetupBluetooth = ::setupBluetoothBackup,
+                onOpenClipboard = { startActivity(ClipboardHistoryActivity.browseIntent(this)) },
             )
         }
         BridgeState.addLog("Application opened")
