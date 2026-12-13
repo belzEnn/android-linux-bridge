@@ -24,6 +24,7 @@ struct Widgets {
     device_name: gtk::Label,
     status: gtk::Label,
     find_phone: gtk::Button,
+    files: crate::features::files::FileCard,
     battery_card: gtk::Box,
     battery_level: gtk::Label,
     battery_progress: gtk::ProgressBar,
@@ -193,6 +194,8 @@ fn build_home(
     charging.add_css_class("dim-label");
     battery_card.append(&charging);
     content.append(&battery_card);
+    let files = crate::features::files::FileCard::new(window);
+    content.append(&files.widget);
 
     let home = gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
@@ -203,6 +206,7 @@ fn build_home(
         device_name,
         status,
         find_phone,
+        files,
         battery_card,
         battery_level,
         battery_progress,
@@ -229,6 +233,8 @@ fn handle_event(
     match event {
         Event::Online => set_status(&widgets.status, "No device connected", false),
         Event::Offline => {
+            widgets.files.wifi(false);
+            widgets.files.update(Vec::new());
             widgets.find_phone.set_sensitive(false);
             update_find_phone_button(&widgets.find_phone, false);
             state.borrow_mut().devices.clear();
@@ -237,6 +243,7 @@ fn handle_event(
             set_status(&widgets.status, "Daemon offline", false);
         }
         Event::Devices(devices) => {
+            widgets.files.wifi(devices.iter().any(|device| device.active && device.transport.as_deref() == Some("wifi")));
             widgets
                 .find_phone
                 .set_sensitive(devices.iter().any(|device| device.active));
@@ -260,6 +267,7 @@ fn handle_event(
                 set_status(&widgets.status, "No device connected", false);
             }
         }
+        Event::Files(transfers) => widgets.files.update(transfers),
         Event::Battery(battery) => update_battery(widgets, battery),
         Event::Pairings(requests) => show_new_pairings(widgets, state, command_tx, requests),
         Event::Trusted(devices) => state.borrow_mut().trusted = devices,

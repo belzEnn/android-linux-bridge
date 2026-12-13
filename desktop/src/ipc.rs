@@ -40,6 +40,7 @@ pub enum Event {
     Offline,
     Devices(Vec<Device>),
     Battery(Option<Battery>),
+    Files(Vec<crate::features::files::Transfer>),
     Pairings(Vec<PairingRequest>),
     Trusted(Vec<TrustedDevice>),
     Error(String),
@@ -230,6 +231,8 @@ async fn run(command_rx: Receiver<Command>, event_tx: Sender<Event>) {
 struct StateSnapshot {
     devices: Vec<Device>,
     battery: Option<Battery>,
+    #[serde(default)]
+    files: Vec<crate::features::files::Transfer>,
     pairings: Vec<PairingRequest>,
     trusted: Vec<TrustedDevice>,
 }
@@ -240,6 +243,7 @@ fn emit_state(value: Value, tx: &Sender<Event>) -> Result<(), String> {
     let _ = tx.send(Event::Battery(state.battery));
     let _ = tx.send(Event::Pairings(state.pairings));
     let _ = tx.send(Event::Trusted(state.trusted));
+    let _ = tx.send(Event::Files(state.files));
     Ok(())
 }
 

@@ -17,6 +17,9 @@ import kotlinx.coroutines.channels.Channel
 import org.json.JSONException
 import org.json.JSONObject
 import java.io.IOException
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.withTimeout
 import javax.net.ssl.SSLHandshakeException
 import kotlinx.coroutines.CompletableDeferred
 
@@ -44,6 +47,8 @@ class ConnectionManager(
     private val bluetooth: BluetoothDevice? = null,
     private val network: Network? = null,
     private val onBluetoothAddress: (String) -> Unit = {},
+    private val onEvent: (String, JSONObject) -> Unit = { _, _ -> },
+    private val onClosed: () -> Unit = {},
 ) {
     private val scope =
         CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -59,6 +64,7 @@ class ConnectionManager(
     private val wakeUp = Channel<Unit>(Channel.CONFLATED)
     @Volatile private var stopped = false
     @Volatile private var confirmation: CompletableDeferred<Boolean>? = null
+    private val pending = ConcurrentHashMap<String, CompletableDeferred<JSONObject>>()
     private val events = Channel<Pair<SessionConnection, JSONObject>>(100)
 
     init {
@@ -88,6 +94,47 @@ class ConnectionManager(
     fun sendEvent(event: JSONObject): Boolean {
         val connection = connection ?: return false
         return !stopped && authenticated && events.trySend(connection to event).isSuccess
+    }
+
+    suspend fun request(method: String, params: JSONObject): JSONObject {
+        val id = UUID.randomUUID().toString()
+        val response = CompletableDeferred<JSONObject>()
+        pending[id] = response
+        try {
+            synchronized(writerLock) {
+                if (!authenticated) throw IOException("Computer is disconnected")
+                sendMessage(JSONObject().put("kind", "request").put("id", id)
+                    .put("method", method).put("params", params))
+            }
+            return withTimeout(15_000) { response.await() }
+        } finally {
+            pending.remove(id)
+        }
+    }
+
+    internal fun fileStream(): LanSessionConnection {
+        val pin = pinnedKey ?: throw IOException("Computer is not paired")
+        if (pairingToken == null) throw IOException("Computer is not paired")
+        if (!authenticated || bluetooth != null || network == null) throw IOException("Wi-Fi is required")
+        return LanSessionConnection(host, port, pin, network)
+    }
+
+    internal fun authenticateFileStream(channel: LanSessionConnection, params: JSONObject) {
+        val token = pairingToken ?: throw IOException("Computer is not paired")
+        fun exchange(method: String, data: JSONObject, field: String) {
+            channel.writeLine(JSONObject().put("kind", "request").put("id", method)
+                .put("method", method).put("params", data).toString())
+            val response = JSONObject(channel.readLine() ?: throw IOException("Stream closed"))
+            if (response.optString("kind") != "response" || response.optString("id") != method ||
+                response.optJSONObject("result")?.optBoolean(field) != true) {
+                throw IOException(response.optJSONObject("error")?.optString("message") ?: "Stream rejected")
+            }
+        }
+        channel.connect()
+        channel.authenticated(30_000)
+        exchange("pairing.request", JSONObject().put("channel", "file").put("device_id", deviceId)
+            .put("model", deviceModel).put("pairing_token", token), "accepted")
+        exchange("file.stream", params, "ready")
     }
 
     fun start() {
@@ -207,6 +254,21 @@ class ConnectionManager(
             val line = reader.readLine() ?: break
             try {
                 val message = JSONObject(line)
+                when (message.optString("kind")) {
+                    "response" -> {
+                        pending[message.optString("id")]?.let { response ->
+                            val result = message.optJSONObject("result")
+                            if (result != null) response.complete(result)
+                            else response.completeExceptionally(IOException(
+                                message.optJSONObject("error")?.optString("message") ?: "Request failed"))
+                        }
+                        continue
+                    }
+                    "event" -> {
+                        message.optJSONObject("data")?.let { onEvent(message.optString("event"), it) }
+                        continue
+                    }
+                }
                 val method = message.optString("method", "unknown")
                 if (message.optString("kind") == "request") {
                     notifyLog("Request received: $method")
@@ -312,7 +374,10 @@ class ConnectionManager(
     }
 
     private fun closeConnection() {
+        val wasAuthenticated = authenticated
         authenticated = false
+        if (wasAuthenticated) onClosed()
+        pending.values.forEach { it.completeExceptionally(IOException("Computer disconnected")) }
         // Closing the socket first interrupts any blocked writer before taking its lock.
         closeSocket(connection)
         synchronized(writerLock) {

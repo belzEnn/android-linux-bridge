@@ -38,6 +38,8 @@ import io.github.belzenn.androidlinuxbridge.features.system.PingHandler
 import io.github.belzenn.androidlinuxbridge.protocol.MessageRouter
 import io.github.belzenn.androidlinuxbridge.settings.ConnectionSettings
 import org.json.JSONObject
+import io.github.belzenn.androidlinuxbridge.features.files.AndroidFileTransfers
+import io.github.belzenn.androidlinuxbridge.features.files.FileTransferUi
 
 class BridgeService : Service() {
     private lateinit var findPhone: io.github.belzenn.androidlinuxbridge.features.system.FindPhoneHandler
@@ -223,6 +225,7 @@ class BridgeService : Service() {
         stopWifiCandidate()
         connectionManager?.stop()
         connectionManager = null
+        FileTransferUi.current = null
         activeBluetooth = false
         BridgeState.usingBluetooth.value = false
         BridgeState.connectionStatus.value = ConnectionStatus.DISCONNECTED
@@ -250,6 +253,7 @@ class BridgeService : Service() {
         val ping = PingHandler()
         val dismiss = NotificationDismissHandler()
         lateinit var manager: ConnectionManager
+        val files = if (bluetooth) null else AndroidFileTransfers(applicationContext) { manager }
         val router = MessageRouter(
             handlers = mapOf(
                 "battery.get" to battery::handle,
@@ -281,6 +285,11 @@ class BridgeService : Service() {
                     }
                     JSONObject().put("ok", true)
                 },
+            ) + if (files == null) emptyMap() else mapOf(
+                "file.offer" to files::receiveOffer,
+                "file.accept" to files::accepted,
+                "file.cancel" to files::cancelled,
+                "file.done" to files::done,
             )
         )
         manager = ConnectionManager(
@@ -301,7 +310,8 @@ class BridgeService : Service() {
                 }
             },
             messageRouter = router,
-            onStatusChanged = { status -> connectionStatus(manager, bluetooth, status) },
+            onStatusChanged = { status -> connectionStatus(manager, bluetooth, status, files) },
+            onClosed = { files?.disconnected() },
             onLog = BridgeState::addLog,
             bluetooth = device,
             network = selectedNetwork,
@@ -312,7 +322,9 @@ class BridgeService : Service() {
         return manager
     }
 
-    private fun connectionStatus(manager: ConnectionManager, bluetooth: Boolean, status: ConnectionStatus) {
+    private fun connectionStatus(
+        manager: ConnectionManager, bluetooth: Boolean, status: ConnectionStatus, files: AndroidFileTransfers?,
+    ) {
         if (destroyed) return
         if (manager === wifiCandidate) {
             when (status) {
@@ -337,6 +349,8 @@ class BridgeService : Service() {
         BridgeState.connectionStatus.value = status
         when (status) {
             ConnectionStatus.CONNECTED -> {
+                FileTransferUi.current = files
+                if (files == null) FileTransferUi.files.value = emptyList() else files.publish()
                 publishBattery(force = true)
                 findPhone.publishState()
                 refreshBluetooth()
