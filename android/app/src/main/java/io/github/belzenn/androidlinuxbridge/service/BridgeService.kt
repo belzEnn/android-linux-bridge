@@ -15,6 +15,7 @@ import android.bluetooth.BluetoothManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.IntentFilter
+import android.content.SharedPreferences
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
@@ -38,6 +39,8 @@ import io.github.belzenn.androidlinuxbridge.features.system.PingHandler
 import io.github.belzenn.androidlinuxbridge.protocol.MessageRouter
 import io.github.belzenn.androidlinuxbridge.settings.ConnectionSettings
 import org.json.JSONObject
+import io.github.belzenn.androidlinuxbridge.features.calls.CallMonitor
+import io.github.belzenn.androidlinuxbridge.features.calls.CallPausePreference
 import io.github.belzenn.androidlinuxbridge.features.media.MediaControls
 import io.github.belzenn.androidlinuxbridge.features.media.MediaState
 import io.github.belzenn.androidlinuxbridge.features.files.AndroidFileTransfers
@@ -45,6 +48,44 @@ import io.github.belzenn.androidlinuxbridge.features.files.FileTransferUi
 
 class BridgeService : Service() {
     private lateinit var findPhone: io.github.belzenn.androidlinuxbridge.features.system.FindPhoneHandler
+    private lateinit var calls: CallMonitor
+    private val callUpdates = ArrayDeque<Boolean?>()
+    private var callGeneration = 0
+    private var sendingCallUpdate = false
+    private val callPreference = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (key == CallPausePreference.KEY) {
+            if (!CallPausePreference.enabled(this) && calls.active != null) publishCall(null)
+            calls.refresh()
+        }
+    }
+
+    private fun publishCall(active: Boolean?) {
+        if (BridgeState.connectionStatus.value != ConnectionStatus.CONNECTED) return
+        callUpdates.addLast(active)
+        sendCallUpdate()
+    }
+
+    private fun sendCallUpdate() {
+        val manager = connectionManager ?: return
+        if (sendingCallUpdate || callUpdates.isEmpty()) return
+        sendingCallUpdate = true
+        val value = callUpdates.removeFirst()
+        val generation = callGeneration
+        val method = if (value == null) "call.disable" else "call.state"
+        manager.requestAsync(method, JSONObject().apply { if (value != null) put("active", value) }) {
+            if (generation == callGeneration && manager === connectionManager) {
+                sendingCallUpdate = false
+                sendCallUpdate()
+            }
+        }
+    }
+
+    private fun clearCallUpdates() {
+        callGeneration++
+        callUpdates.clear()
+        sendingCallUpdate = false
+    }
+
     private var lastBattery: String? = null
     private val batteryReceiver = object : android.content.BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -130,6 +171,9 @@ class BridgeService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        calls = CallMonitor(this, ::publishCall)
+        CallPausePreference.prefs(this).registerOnSharedPreferenceChangeListener(callPreference)
+        calls.refresh()
         registerReceiver(batteryReceiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
         ContextCompat.registerReceiver(this, bluetoothReceiver, IntentFilter().apply {
             addAction(BluetoothDevice.ACTION_BOND_STATE_CHANGED)
@@ -227,6 +271,7 @@ class BridgeService : Service() {
         stopWifiCandidate()
         connectionManager?.stop()
         connectionManager = null
+        clearCallUpdates()
         FileTransferUi.current = null
         MediaControls.clear()
         activeBluetooth = false
@@ -357,6 +402,7 @@ class BridgeService : Service() {
             }
         } else if (manager !== connectionManager) return
 
+        clearCallUpdates()
         BridgeState.connectionStatus.value = status
         if (status != ConnectionStatus.CONNECTED) MediaControls.clear()
         when (status) {
@@ -364,6 +410,7 @@ class BridgeService : Service() {
                 FileTransferUi.current = files
                 if (files == null) FileTransferUi.files.value = emptyList() else files.publish()
                 setupMediaControls(manager)
+                calls.active?.let(::publishCall)
                 publishBattery(force = true)
                 findPhone.publishState()
                 refreshBluetooth()
@@ -475,6 +522,7 @@ class BridgeService : Service() {
                 if (intent.action == ACTION_FORGET_PAIRING) ConnectionSettings.clearPairingToken(this)
             }
         }
+        calls.refresh()
         refreshBluetooth()
         updateNetwork()
         connectPreferred()
@@ -484,6 +532,8 @@ class BridgeService : Service() {
 
     override fun onDestroy() {
         destroyed = true
+        CallPausePreference.prefs(this).unregisterOnSharedPreferenceChangeListener(callPreference)
+        calls.close()
         findPhone.close()
         BridgeState.stopFindingPhone = null
         unregisterReceiver(batteryReceiver)

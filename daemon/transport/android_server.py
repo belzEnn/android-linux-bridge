@@ -45,6 +45,7 @@ class DaemonServer:
         self.registry = SessionRegistry()
         self.on_event = None
         self.request_handlers = {}
+        self.on_disconnected = lambda session: None
         self.files = FileTransfers()
         self.bluetooth_address = None
         self.pairing = PairingManager()
@@ -159,6 +160,7 @@ class DaemonServer:
         finally:
             self.registry.remove(session)
             self.files.disconnected(session)
+            self.on_disconnected(session)
             await session.close()
             if closing_previous is not None:
                 await asyncio.gather(closing_previous, return_exceptions=True)

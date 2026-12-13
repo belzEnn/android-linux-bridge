@@ -22,6 +22,11 @@ import io.github.belzenn.androidlinuxbridge.R
 import io.github.belzenn.androidlinuxbridge.connection.ConnectionStatus
 import io.github.belzenn.androidlinuxbridge.service.BridgeService
 
+import android.Manifest
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import io.github.belzenn.androidlinuxbridge.features.calls.CallPausePreference
+
 @Composable
 internal fun SettingsPage(
     setup: SetupStatus,
@@ -56,6 +61,27 @@ internal fun SettingsPage(
                 },
                 icon = R.drawable.symbol_notifications,
                 onClick = onSetup.takeUnless { setup.complete },
+            )
+        }
+        SettingsGroup("Media") {
+            var pauseOnCalls by remember { mutableStateOf(CallPausePreference.enabled(context)) }
+            val phonePermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+                CallPausePreference.set(context, granted)
+                pauseOnCalls = granted
+            }
+            ListItem(
+                headlineContent = { Text("Pause computer media on calls") },
+                supportingContent = { Text("Requires phone state access") },
+                trailingContent = {
+                    Switch(checked = pauseOnCalls, onCheckedChange = { enabled ->
+                        if (enabled && !CallPausePreference.granted(context)) {
+                            phonePermission.launch(Manifest.permission.READ_PHONE_STATE)
+                        } else {
+                            CallPausePreference.set(context, enabled)
+                            pauseOnCalls = enabled
+                        }
+                    })
+                },
             )
         }
         SettingsGroup("Quick Settings") {
