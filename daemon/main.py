@@ -10,6 +10,7 @@ from .features.clipboard import ClipboardSync
 from .api.ipc import IpcClient, IpcServer, IpcStartupError
 from .features.audio import AudioRoutes
 from .features.calls import CallPause
+from .features.ble_experiment import experiment_code, sample_rssi
 from .features.commands import CustomCommands
 from .features.media import METHODS as MEDIA_METHODS, MediaPlayers
 from .protocol import ProtocolError
@@ -115,7 +116,26 @@ def run() -> None:
     parser = argparse.ArgumentParser(prog="android-linux-bridge-daemon")
     parser.add_argument("--toggle-phone-audio", action="store_true")
     parser.add_argument("--phone", metavar="ADDRESS")
+    parser.add_argument("--ble-rssi", metavar="CODE",
+                        help="Record experimental RSSI samples for the code shown on Android")
+    parser.add_argument("--duration", metavar="SECONDS", type=int,
+                        help="Seconds to scan with --ble-rssi (default 300)")
     args = parser.parse_args()
+    if args.ble_rssi is not None:
+        duration = 300 if args.duration is None else args.duration
+        if args.toggle_phone_audio or args.phone is not None or not 1 <= duration <= 300:
+            parser.error("--ble-rssi runs independently for 1–300 seconds")
+        try:
+            code = experiment_code(args.ble_rssi)
+            asyncio.run(sample_rssi(code, duration))
+        except (RuntimeError, ValueError) as error:
+            print(str(error), file=sys.stderr)
+            raise SystemExit(1) from None
+        except KeyboardInterrupt:
+            pass
+        return
+    if args.duration is not None:
+        parser.error("--duration requires --ble-rssi")
     if args.toggle_phone_audio:
         try:
             asyncio.run(toggle_audio(args.phone))
