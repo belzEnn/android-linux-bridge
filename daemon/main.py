@@ -10,6 +10,7 @@ from .features.clipboard import ClipboardSync
 from .api.ipc import IpcClient, IpcServer, IpcStartupError
 from .features.audio import AudioRoutes
 from .features.calls import CallPause
+from .features.commands import CustomCommands
 from .features.media import METHODS as MEDIA_METHODS, MediaPlayers
 from .protocol import ProtocolError
 from .transport.android_server import DaemonServer
@@ -33,11 +34,13 @@ async def main() -> None:
     advertisement = MdnsAdvertisement(server.port)
     audio = AudioRoutes()
 
-    async def media_changed(state):
-        await asyncio.gather(*(asyncio.wait_for(session.emit("media.changed", state), 2)
+    async def broadcast(event, state):
+        await asyncio.gather(*(asyncio.wait_for(session.emit(event, state), 2)
                                for session in server.registry.sessions), return_exceptions=True)
 
-    media = MediaPlayers(media_changed)
+    media = MediaPlayers(lambda state: broadcast("media.changed", state))
+    commands = CustomCommands(changed=lambda state: broadcast("command.changed", state))
+    server.request_handlers.update(dict.fromkeys(("command.list", "command.run"), commands.request))
     calls = CallPause(media)
     server.request_handlers.update(dict.fromkeys(("call.state", "call.disable"), calls.request))
     server.on_disconnected = calls.disconnected
@@ -48,7 +51,7 @@ async def main() -> None:
         bluetooth = BluetoothProfile(server, probe_only=True, audio=audio)
     elif bluetooth_session != "0":
         bluetooth = BluetoothProfile(server, probe_only=False, audio=audio)
-    ipc_server = IpcServer(server.registry, server.pairing, audio=audio, files=server.files)
+    ipc_server = IpcServer(server.registry, server.pairing, audio=audio, files=server.files, commands=commands)
     notifications.active_session = lambda device_id: next(
         (session for session in server.registry.sessions if session.device_id == device_id), None
     )
