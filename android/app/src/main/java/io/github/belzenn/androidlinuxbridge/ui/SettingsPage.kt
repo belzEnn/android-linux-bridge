@@ -92,6 +92,9 @@ internal fun SettingsPage(
                 onClick = onAddClipboardTile,
             )
         }
+        SettingsGroup("Bluetooth proximity experiment") {
+            io.github.belzenn.androidlinuxbridge.features.proximity.BleExperimentControls()
+        }
         SettingsGroup("Pairing") {
             val serverSelected = BridgeState.serverHost.value.isNotBlank()
             SettingItem(

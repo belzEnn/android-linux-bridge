@@ -1,3 +1,4 @@
 zeroconf>=0.148,<1
 cryptography>=43
 dbus-fast>=2.24,<3
+bleak>=0.22,<3
