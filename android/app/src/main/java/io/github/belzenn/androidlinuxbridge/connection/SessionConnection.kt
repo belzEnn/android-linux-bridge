@@ -2,8 +2,10 @@ package io.github.belzenn.androidlinuxbridge.connection
 
 import android.bluetooth.BluetoothDevice
 import android.net.Network
-import java.io.BufferedReader
-import java.io.BufferedWriter
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
+import java.io.ByteArrayOutputStream
+import java.io.IOException
 import java.io.Closeable
 import java.net.InetSocketAddress
 import java.net.Socket
@@ -26,8 +28,10 @@ internal class LanSessionConnection(
 ) : SessionConnection {
     private val socket = Socket()
     @Volatile private var tls: SSLSocket? = null
-    private lateinit var reader: BufferedReader
-    private lateinit var writer: BufferedWriter
+    lateinit var input: BufferedInputStream
+        private set
+    lateinit var output: BufferedOutputStream
+        private set
 
     override fun connect(): String {
         socket.keepAlive = true
@@ -40,17 +44,27 @@ internal class LanSessionConnection(
         secured.soTimeout = 10_000
         secured.startHandshake()
         secured.soTimeout = 65_000
-        reader = secured.inputStream.bufferedReader(Charsets.UTF_8)
-        writer = secured.outputStream.bufferedWriter(Charsets.UTF_8)
+        input = secured.inputStream.buffered()
+        output = secured.outputStream.buffered()
         return BridgeTls.fingerprint(secured.session.peerCertificates[0] as X509Certificate)
     }
 
-    override fun readLine(): String? = reader.readLine()
+    override fun readLine(): String? {
+        val line = ByteArrayOutputStream()
+        while (line.size() <= 1024 * 1024) {
+            when (val byte = input.read()) {
+                -1 -> return null
+                10 -> return line.toString(Charsets.UTF_8.name())
+                else -> line.write(byte)
+            }
+        }
+        throw IOException("Protocol line exceeds 1 MiB")
+    }
 
     override fun writeLine(line: String) {
-        writer.write(line)
-        writer.newLine()
-        writer.flush()
+        output.write(line.toByteArray(Charsets.UTF_8))
+        output.write(10)
+        output.flush()
     }
 
     override fun authenticated(heartbeatTimeout: Int) {

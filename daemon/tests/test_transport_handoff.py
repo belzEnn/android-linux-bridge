@@ -1,4 +1,6 @@
 import asyncio
+import hashlib
+import os
 import ssl
 import tempfile
 import unittest
@@ -55,7 +57,7 @@ class TransportHandoffTest(unittest.IsolatedAsyncioTestCase):
         for listener in self.listeners.values():
             await listener.wait_closed()
 
-    async def connect(self, transport, token=None):
+    async def connect(self, transport, token=None, *, channel=None):
         port = self.listeners[transport].sockets[0].getsockname()[1]
         reader, writer = await asyncio.open_connection(
             "127.0.0.1", port, ssl=self.client_tls,
@@ -67,6 +69,8 @@ class TransportHandoffTest(unittest.IsolatedAsyncioTestCase):
 
         self.addAsyncCleanup(close)
         params = {"device_id": "test-phone", "model": "Test phone"}
+        if channel is not None:
+            params["channel"] = channel
         if token is not None:
             params["pairing_token"] = token
         writer.write(encode_message(make_request("pairing", "pairing.request", params)))
@@ -113,3 +117,78 @@ class TransportHandoffTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(restored["result"]["accepted"])
         self.assertEqual(b"", await asyncio.wait_for(bt_reader.readline(), timeout=3))
         self.assertEqual(["wifi"], [session.transport for session in self.server.registry.sessions])
+
+    async def test_file_stream_keeps_main_session_and_transfers_both_ways(self):
+        chunk = b"\0" * (256 * 1024)
+        size = 1024**3 if os.environ.get("BRIDGE_TEST_GIB") == "1" else 2 * len(chunk)
+        digest = hashlib.sha256()
+        for _ in range(size // len(chunk)):
+            digest.update(chunk)
+        expected = digest.hexdigest()
+        token = self.server.pairing.trusted_devices.issue_token("test-phone", "Test phone")
+        reader, writer, _ = await self.connect("wifi", token)
+        session = self.server.registry.active
+        self.server.files.destination = Path(self.directory.name)
+
+        async def read_control(connection):
+            return decode_message(await asyncio.wait_for(connection.readline(), 15))
+
+        async def request(method, params):
+            writer.write(encode_message(make_request(method, method, params)))
+            await writer.drain()
+            response = await read_control(reader)
+            self.assertEqual(method, response["id"])
+            self.assertIn("result", response, response)
+
+        async def respond(method):
+            message = await read_control(reader)
+            if message.get("method") == "system.ping":
+                writer.write(encode_message(make_response(message["id"], {"pong": True})))
+                await writer.drain()
+                message = await read_control(reader)
+            self.assertEqual(method, message["method"])
+            writer.write(encode_message(make_response(message["id"], {"ok": True})))
+            await writer.drain()
+            return message["params"]
+
+        async def stream(params):
+            stream_reader, stream_writer, pairing = await self.connect("wifi", token, channel="file")
+            self.assertEqual({"accepted": True}, pairing["result"])
+            self.assertIs(session, self.server.registry.active)
+            stream_writer.write(encode_message(make_request("stream", "file.stream", params)))
+            await stream_writer.drain()
+            self.assertTrue((await read_control(stream_reader))["result"]["ready"])
+            return stream_reader, stream_writer
+
+        incoming = {"transfer_id": "upload", "name": "upload.bin", "size": size, "sha256": expected}
+        await request("file.offer", incoming)
+        acceptance = asyncio.create_task(self.server.files.accept(incoming))
+        _, upload = await stream(await respond("file.accept"))
+        await acceptance
+        for _ in range(size // len(chunk)):
+            upload.write(chunk)
+            await upload.drain()
+        self.assertTrue((await respond("file.done"))["ok"])
+
+        def hash_file():
+            with (self.server.files.destination / "upload.bin").open("rb") as file:
+                return hashlib.file_digest(file, "sha256").hexdigest()
+
+        self.assertEqual(await asyncio.to_thread(hash_file), expected)
+        source = self.server.files.destination / "source.bin"
+        with source.open("wb") as file:
+            file.truncate(size)
+        sending = asyncio.create_task(self.server.files.send(session, source))
+        outgoing = await respond("file.offer")
+        await sending
+        self.assertEqual(size, outgoing["size"])
+        self.assertEqual(expected, outgoing["sha256"])
+        params = {"transfer_id": outgoing["transfer_id"], "stream_token": "a" * 32}
+        await request("file.accept", params)
+        download, _ = await stream(params)
+        digest = hashlib.sha256()
+        for _ in range(size // len(chunk)):
+            digest.update(await download.readexactly(len(chunk)))
+        self.assertEqual(expected, digest.hexdigest())
+        await request("file.done", {**params, "ok": True})
+        self.assertIs(session, self.server.registry.active)

@@ -4,7 +4,8 @@ import ssl
 from collections.abc import Awaitable, Callable
 from .tls import server_identity
 
-from .android_session import AndroidSession
+from .android_session import AndroidSession, RequestError
+from ..features.files import FileError, FileTransfers
 from ..domain.pairing import PairingManager
 from ..protocol import MAX_MESSAGE_BYTES, ProtocolError, decode_message, encode_message, make_error, make_response
 
@@ -43,6 +44,8 @@ class DaemonServer:
         self.port = port
         self.registry = SessionRegistry()
         self.on_event = None
+        self.on_request = None
+        self.files = FileTransfers()
         self.bluetooth_address = None
         self.pairing = PairingManager()
         self.tls_context: ssl.SSLContext | None = None
@@ -138,8 +141,12 @@ class DaemonServer:
                 await writer.wait_closed()
             return
 
-        device_id, model = identity
-        session = AndroidSession(reader, writer, device_id, model, self.on_event, transport=transport)
+        device_id, model, channel = identity
+        if channel == "file":
+            await self._file_client(device_id, reader, writer)
+            return
+        session = AndroidSession(reader, writer, device_id, model, self.on_event,
+                                 transport=transport, on_request=self._request)
         previous = self.registry.add(session)
         print(f"Android connected via {transport}: {session.address}")
 
@@ -151,14 +158,44 @@ class DaemonServer:
             print(f"Connection error from {session.address}: {exception}")
         finally:
             self.registry.remove(session)
+            self.files.disconnected(session)
             await session.close()
             if closing_previous is not None:
                 await asyncio.gather(closing_previous, return_exceptions=True)
             print(f"Android disconnected from {transport}: {session.address}")
 
+    async def _request(self, session, method, params):
+        if session not in self.registry.sessions:
+            raise RequestError("NO_SESSION", "Session has been replaced")
+        if method.startswith("file."):
+            return await self.files.request(session, method, params)
+        if self.on_request is not None:
+            return await self.on_request(session, method, params)
+        raise RequestError("METHOD_NOT_FOUND", "Unknown method")
+
+    async def _file_client(self, device_id, reader, writer):
+        session = next((s for s in self.registry.sessions if s.device_id == device_id), None)
+        transfer = None
+        request_id = "invalid"
+        try:
+            request = decode_message(await asyncio.wait_for(reader.readline(), 5))
+            if isinstance(request.get("id"), str):
+                request_id = request["id"]
+            if (request.get("kind") != "request" or request.get("method") != "file.stream"
+                    or not isinstance(request.get("params"), dict)):
+                raise FileError("Expected file.stream")
+            transfer = self.files.claim(session, request["params"], writer)
+            writer.write(encode_message(make_response(request_id, {"ready": True})))
+            await self.files.stream(transfer, reader, writer)
+        except (FileError, OSError, ValueError) as error:
+            if transfer is None and not writer.is_closing():
+                writer.write(encode_message(make_error(request_id, "FILE_STREAM_FAILED", str(error))))
+                with contextlib.suppress(OSError):
+                    await writer.drain()
+
     async def _pair_client(
         self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, *, trusted_only: bool = False
-    ) -> tuple[str, str] | None:
+    ) -> tuple[str, str, str] | None:
         address = writer.get_extra_info("peername")
         try:
             data = await asyncio.wait_for(reader.readline(), 15.0)
@@ -170,6 +207,11 @@ class DaemonServer:
                 raise ProtocolError("Pairing params must be an object")
             device_id, model = params.get("device_id"), params.get("model")
             token = params.get("pairing_token")
+            channel = params.get("channel", "session")
+            if channel != "session" and (channel != "file" or trusted_only):
+                raise ProtocolError("Invalid pairing channel")
+            if channel == "file":
+                trusted_only = True
             if not isinstance(device_id, str) or not device_id or not isinstance(model, str) or not model:
                 raise ProtocolError("Pairing request has invalid device data")
             request_id = message.get("id")
@@ -216,7 +258,7 @@ class DaemonServer:
                     result["bluetooth_address"] = self.bluetooth_address
             writer.write(encode_message(response))
             await writer.drain()
-            return (device_id, model) if authenticated else None
+            return (device_id, model, channel) if authenticated else None
         except (TimeoutError, ProtocolError, ConnectionError, ValueError) as exception:
             print(f"Pairing failed from {address}: {exception}")
             return None
@@ -227,7 +269,7 @@ class DaemonServer:
             return
 
         # A probe must never take over the working phone session.
-        session = AndroidSession(reader, writer, *identity)
+        session = AndroidSession(reader, writer, *identity[:2])
         receive = asyncio.create_task(session.receive_loop())
         try:
             result = await session.request("system.ping", timeout=5.0)

@@ -51,11 +51,15 @@ class IpcServer:
         socket_path: Path | None = None,
         *,
         audio: AudioRoutes | None = None,
+        files=None,
     ) -> None:
         self.registry = registry
         self.pairing = pairing or PairingManager()
         self.socket_path = socket_path or get_ipc_socket_path()
         self.audio = audio or AudioRoutes()
+        self.files = files
+        if files is not None:
+            files.changed = self.state_changed
         self.keybinds = HyprlandKeybinds(audio_command(self.socket_path))
         self._server: asyncio.Server | None = None
         self._clients: dict[asyncio.Task, asyncio.StreamWriter] = {}
@@ -83,6 +87,19 @@ class IpcServer:
             "pairing.trusted": self._pairing_trusted,
             "pairing.revoke": self._pairing_revoke,
         }
+
+        if files is not None:
+            self._handlers.update({"file.send": self._file_send, "file.accept": files.accept,
+                                   "file.cancel": files.cancel})
+
+    async def _file_send(self, params):
+        path, device_id = params.get("path"), params.get("device_id")
+        if not isinstance(path, str) or not path or "\0" in path:
+            raise IpcRequestError("INVALID_REQUEST", "Expected a file path")
+        session = self.registry.active if device_id is None else next(
+            (s for s in self.registry.sessions if s.device_id == device_id), None
+        )
+        return await self.files.send(session, path)
 
     async def start(self) -> None:
         self.socket_path.parent.mkdir(parents=True, exist_ok=True)
@@ -196,6 +213,7 @@ class IpcServer:
             "battery": getattr(active, "battery", None),
             "pairings": await self._pairing_pending({}),
             "trusted": await self._pairing_trusted({}),
+            "files": self.files.snapshot() if self.files else [],
         }
 
     async def _subscribe(self, reader, writer, request_id):

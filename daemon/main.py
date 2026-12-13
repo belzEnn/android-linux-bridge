@@ -36,7 +36,7 @@ async def main() -> None:
         bluetooth = BluetoothProfile(server, probe_only=True, audio=audio)
     elif bluetooth_session != "0":
         bluetooth = BluetoothProfile(server, probe_only=False, audio=audio)
-    ipc_server = IpcServer(server.registry, server.pairing, audio=audio)
+    ipc_server = IpcServer(server.registry, server.pairing, audio=audio, files=server.files)
     notifications.active_session = lambda device_id: next(
         (session for session in server.registry.sessions if session.device_id == device_id), None
     )

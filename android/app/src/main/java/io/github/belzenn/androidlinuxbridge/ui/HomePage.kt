@@ -48,6 +48,9 @@ internal fun HomePage(
             bluetooth = bluetooth,
             reconnect = onReconnect.takeIf { canReconnect },
         )
+        io.github.belzenn.androidlinuxbridge.features.files.FileTransferCard(
+            status == ConnectionStatus.CONNECTED && !bluetooth,
+        )
         Spacer(Modifier.height(24.dp))
         Text("Quick actions", style = MaterialTheme.typography.titleMedium)
         Spacer(Modifier.height(12.dp))

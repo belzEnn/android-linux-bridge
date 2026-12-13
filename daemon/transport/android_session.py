@@ -4,7 +4,7 @@ import uuid
 from collections.abc import Callable, Mapping
 from typing import Any
 
-from ..protocol import ProtocolError, decode_message, encode_message, make_request
+from ..protocol import ProtocolError, decode_message, encode_message, make_request, make_response, make_error
 
 HEARTBEAT_INTERVAL_SECONDS = 30.0
 HEARTBEAT_RETRY_DELAY_SECONDS = 5.0
@@ -18,6 +18,12 @@ class RemoteError(RuntimeError):
         self.code = code
 
 
+class RequestError(RuntimeError):
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+
+
 class AndroidSession:
     def __init__(
         self,
@@ -28,8 +34,11 @@ class AndroidSession:
         on_event: Callable[["AndroidSession", str, dict[str, Any]], None] | None = None,
         *,
         transport: str = "wifi",
+        on_request=None,
     ) -> None:
         self.on_event = on_event
+        self.on_request = on_request
+        self._requests: set[asyncio.Task] = set()
         self.reader = reader
         self.writer = writer
         self.device_id = device_id
@@ -170,7 +179,25 @@ class AndroidSession:
                 self.on_event(self, event, data)
             return
 
-        print(f"Unexpected request from {self.address}")
+        if self.on_request and isinstance(message.get("id"), str) and len(self._requests) < 32:
+            task = asyncio.create_task(self._respond(message))
+            self._requests.add(task)
+            task.add_done_callback(self._requests.discard)
+
+    async def _respond(self, message):
+        request_id = message["id"]
+        method, params = message.get("method"), message.get("params", {})
+        try:
+            if not request_id or not isinstance(method, str) or not isinstance(params, dict):
+                raise RequestError("INVALID_REQUEST", "Invalid request")
+            result = await self.on_request(self, method, params)
+            response = make_response(request_id, result)
+        except RequestError as error:
+            response = make_error(request_id, error.code, str(error))
+        except (RuntimeError, OSError) as error:
+            response = make_error(request_id, "REQUEST_FAILED", str(error))
+        with contextlib.suppress(OSError):
+            await self._send(response)
 
     def _handle_response(self, message: dict[str, Any]) -> None:
         request_id = message.get("id")
@@ -214,6 +241,9 @@ class AndroidSession:
             if not future.done():
                 future.set_exception(ConnectionError("Android device disconnected"))
         self._pending.clear()
+        for task in tuple(self._requests):
+            task.cancel()
+        await asyncio.gather(*self._requests, return_exceptions=True)
 
         self.writer.close()
         with contextlib.suppress(ConnectionError):

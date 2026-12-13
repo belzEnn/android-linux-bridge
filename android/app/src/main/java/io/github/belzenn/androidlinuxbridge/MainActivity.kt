@@ -16,6 +16,8 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.mutableStateOf
 import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.IntentCompat
+import io.github.belzenn.androidlinuxbridge.features.files.SharedFiles
 import io.github.belzenn.androidlinuxbridge.connection.ConnectionStatus
 import io.github.belzenn.androidlinuxbridge.discovery.ComputerDiscoveryManager
 import io.github.belzenn.androidlinuxbridge.discovery.DiscoveredComputer
@@ -58,6 +60,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        if (savedInstanceState == null) readSharedFiles(intent)
         discovery = ComputerDiscoveryManager(this, { computers ->
             BridgeState.updateComputers(computers)
         }, BridgeState::addLog)
@@ -88,6 +91,25 @@ class MainActivity : ComponentActivity() {
             )
         }
         BridgeState.addLog("Application opened")
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        readSharedFiles(intent)
+    }
+
+    private fun readSharedFiles(intent: Intent) {
+        val files = when (intent.action) {
+            Intent.ACTION_SEND -> listOfNotNull(IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java))
+            Intent.ACTION_SEND_MULTIPLE -> IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java).orEmpty()
+            else -> return
+        }
+        SharedFiles.uris.value = files.filter { uri ->
+            uri.scheme == "content" && checkUriPermission(
+                uri, android.os.Process.myPid(), android.os.Process.myUid(), Intent.FLAG_GRANT_READ_URI_PERMISSION,
+            ) == PackageManager.PERMISSION_GRANTED
+        }.take(32)
     }
 
     private fun setupBluetoothBackup() {
